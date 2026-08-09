@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calculateReconciliation, classifyPhysicalScan } from "./matching";
+import { calculateReconciliation, classifyPhysicalScan, suggestOcrMismatchCorrection } from "./matching";
 
 const expected = [
   { id: "a", tracking_number_normalized: "1Z999AA10123456784" },
@@ -79,6 +79,43 @@ describe("scan matching", () => {
 
   it("marks unrelated USPS base as unexpected", () => {
     expect(classifyPhysicalScan("9261290367783449805650", "CAMERA", expected, []).matchStatus).toBe("UNEXPECTED");
+  });
+
+  it("suggests a single one-digit USPS OCR mismatch without matching automatically", () => {
+    const suggestion = suggestOcrMismatchCorrection(
+      "420007299261290367783449805640",
+      [{ id: "ocr", tracking_number_normalized: "420007299261290367783449805649" }],
+      []
+    );
+    expect(suggestion).toMatchObject({
+      expectedTrackingId: "ocr",
+      differingDigits: 1
+    });
+  });
+
+  it("does not suggest when two candidates are equally close", () => {
+    const suggestion = suggestOcrMismatchCorrection(
+      "420007299261290367783449805640",
+      [
+        { id: "a", tracking_number_normalized: "420007299261290367783449805649" },
+        { id: "b", tracking_number_normalized: "420007299261290367783449805641" }
+      ],
+      []
+    );
+    expect(suggestion).toBeNull();
+  });
+
+  it("does not suggest for large differences or already matched expected packages", () => {
+    expect(suggestOcrMismatchCorrection(
+      "420007299261290367783449800000",
+      [{ id: "ocr", tracking_number_normalized: "420007299261290367783449805649" }],
+      []
+    )).toBeNull();
+    expect(suggestOcrMismatchCorrection(
+      "420007299261290367783449805640",
+      [{ id: "ocr", tracking_number_normalized: "420007299261290367783449805649" }],
+      [{ expected_tracking_id: "ocr", tracking_number_normalized: "420007299261290367783449805649", match_status: "MATCHED" }]
+    )).toBeNull();
   });
 
   it("calculates remaining and final totals", () => {

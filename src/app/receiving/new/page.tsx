@@ -10,7 +10,7 @@ export default function NewReceivingPage() {
 
   useEffect(() => {
     const supabase = createSupabaseBrowserClient();
-    createReceivingSession(supabase)
+    createReceivingSession(supabase, "PRODUCTION")
       .then((session) => router.replace(`/receiving/${session.id}/import`))
       .catch(() => router.replace("/dashboard"));
   }, [router]);

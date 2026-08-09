@@ -1,5 +1,5 @@
 import { isClearlyInvalidScan, normalizeTrackingNumber } from "./normalize";
-import { areUspsTrackingEquivalent } from "./usps-equivalence";
+import { areUspsTrackingEquivalent, getUspsTrackingEquivalence } from "./usps-equivalence";
 import type { MatchStatus, ScanMethod } from "@/types/database";
 
 export type ExpectedForMatch = {
@@ -19,6 +19,13 @@ export type LocalScanDecision = {
   scanMethod: ScanMethod;
   matchStatus: MatchStatus;
   expectedTrackingId: string | null;
+};
+
+export type OcrMismatchSuggestion = {
+  expectedTrackingId: string;
+  expectedNormalized: string;
+  scannedNormalized: string;
+  differingDigits: number;
 };
 
 export function classifyPhysicalScan(
@@ -68,4 +75,39 @@ export function calculateReconciliation(expected: ExpectedForMatch[], scans: Sca
     duplicateScanCount,
     progressPercent: expected.length === 0 ? 0 : Math.round((matchedExpected.size / expected.length) * 100)
   };
+}
+
+export function suggestOcrMismatchCorrection(
+  scannedNormalized: string,
+  expected: ExpectedForMatch[],
+  existingScans: ScanForMatch[]
+): OcrMismatchSuggestion | null {
+  const scanned = getUspsTrackingEquivalence(scannedNormalized);
+  if (!scanned) return null;
+  const matchedIds = new Set(existingScans.filter((scan) => scan.match_status === "MATCHED" && scan.expected_tracking_id).map((scan) => scan.expected_tracking_id));
+  const candidates = expected
+    .filter((item) => !matchedIds.has(item.id))
+    .map((item) => {
+      const expectedEquivalence = getUspsTrackingEquivalence(item.tracking_number_normalized);
+      if (!expectedEquivalence || expectedEquivalence.canonical.length !== scanned.canonical.length) return null;
+      const differingDigits = hammingDistance(expectedEquivalence.canonical, scanned.canonical);
+      return {
+        expectedTrackingId: item.id,
+        expectedNormalized: item.tracking_number_normalized,
+        scannedNormalized,
+        differingDigits
+      };
+    })
+    .filter((item): item is OcrMismatchSuggestion => item !== null && item.differingDigits === 1);
+
+  if (candidates.length !== 1) return null;
+  return candidates[0];
+}
+
+function hammingDistance(a: string, b: string) {
+  let distance = 0;
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) distance += 1;
+  }
+  return distance;
 }

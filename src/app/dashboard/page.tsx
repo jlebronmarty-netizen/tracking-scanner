@@ -5,16 +5,18 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ClipboardList, History, Plus, Search } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
+import { SessionModeBadge } from "@/components/SessionModeBadge";
+import { hasConfirmedManifest, manifestStatusLabel } from "@/lib/receiving/manifest-state";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { createReceivingSession, listSessions } from "@/lib/supabase/data";
-import type { ReceivingSession } from "@/types/database";
+import type { ReceivingSession, ReceivingSessionMode } from "@/types/database";
 import { registerServiceWorker } from "@/lib/pwa";
 
 export default function DashboardPage() {
   const router = useRouter();
   const [sessions, setSessions] = useState<ReceivingSession[]>([]);
   const [error, setError] = useState("");
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<ReceivingSessionMode | null>(null);
 
   useEffect(() => {
     registerServiceWorker();
@@ -22,16 +24,16 @@ export default function DashboardPage() {
     listSessions(supabase).then(setSessions).catch((caught) => setError(caught.message));
   }, []);
 
-  async function newReceiving() {
-    setCreating(true);
+  async function newReceiving(sessionMode: ReceivingSessionMode, startPath: "import" | "scan") {
+    setCreating(sessionMode);
     setError("");
     try {
       const supabase = createSupabaseBrowserClient();
-      const session = await createReceivingSession(supabase);
-      router.push(`/receiving/${session.id}/import`);
+      const session = await createReceivingSession(supabase, sessionMode);
+      router.push(`/receiving/${session.id}/${startPath}`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not create session.");
-      setCreating(false);
+      setCreating(null);
     }
   }
 
@@ -40,23 +42,46 @@ export default function DashboardPage() {
   return (
     <AppShell title="Dashboard">
       <div className="space-y-5">
-        <button
-          type="button"
-          onClick={newReceiving}
-          disabled={creating}
-          className="touch-target flex w-full items-center justify-center gap-2 rounded bg-brand px-5 py-4 text-lg font-bold text-white"
-        >
-          <Plus size={24} />
-          {creating ? "Creating..." : "New Receiving"}
-        </button>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <NewReceivingPanel
+            title="New Test Receiving"
+            disabled={creating !== null}
+            creating={creating === "TEST"}
+            primaryLabel="START SCANNING NOW"
+            secondaryLabel="IMPORT MANIFEST FIRST"
+            onPrimary={() => newReceiving("TEST", "scan")}
+            onSecondary={() => newReceiving("TEST", "import")}
+          />
+          <NewReceivingPanel
+            title="New Production Receiving"
+            disabled={creating !== null}
+            creating={creating === "PRODUCTION"}
+            primaryLabel="START SCANNING NOW"
+            secondaryLabel="IMPORT MANIFEST FIRST"
+            onPrimary={() => newReceiving("PRODUCTION", "scan")}
+            onSecondary={() => newReceiving("PRODUCTION", "import")}
+          />
+        </div>
         {error ? <p className="rounded border border-red-200 bg-red-50 p-3 text-sm text-danger">{error}</p> : null}
         <div className="grid gap-3 sm:grid-cols-3">
           {active ? (
-            <Link href={`/receiving/${active.id}/${active.status === "DRAFT" ? "import" : "scan"}`} className="rounded border border-line bg-white p-4">
+            <div className="rounded border border-line bg-white p-4">
               <ClipboardList className="mb-2 text-brand" />
               <p className="font-bold">Continue active</p>
-              <p className="text-sm text-zinc-600">{active.session_number}</p>
-            </Link>
+              <div className="mt-1 flex items-center gap-2">
+                <p className="text-sm text-zinc-600">{active.session_number}</p>
+                <SessionModeBadge mode={active.session_mode} />
+              </div>
+              <p className="mt-1 text-sm font-bold text-zinc-700">{manifestStatusLabel(active.manifest_status)}</p>
+              <div className="mt-3 grid gap-2">
+                <Link className="touch-target flex items-center justify-center rounded bg-brand px-3 font-bold text-white" href={`/receiving/${active.id}/scan`}>
+                  Continue Scanning
+                </Link>
+                <Link className="touch-target flex items-center justify-center rounded border border-line px-3 font-bold" href={`/receiving/${active.id}/import`}>
+                  Add Manifest
+                </Link>
+              </div>
+            </div>
           ) : null}
           <Link href="/history" className="rounded border border-line bg-white p-4">
             <History className="mb-2 text-brand" />
@@ -76,10 +101,15 @@ export default function DashboardPage() {
               <Link key={session.id} href={`/history/${session.id}`} className="block rounded border border-line bg-white p-4">
                 <div className="flex items-center justify-between gap-3">
                   <p className="font-bold">{session.session_number}</p>
-                  <p className="text-xs font-semibold text-zinc-600">{session.status}</p>
+                  <div className="flex items-center gap-2">
+                    <SessionModeBadge mode={session.session_mode} />
+                    <p className="text-xs font-semibold text-zinc-600">{session.status}</p>
+                  </div>
                 </div>
                 <p className="mt-1 text-sm text-zinc-600">
-                  {session.matched_count}/{session.expected_count} matched · {session.missing_count} missing · {session.unexpected_count} unexpected
+                  {hasConfirmedManifest(session)
+                    ? `${manifestStatusLabel(session.manifest_status)} · ${session.matched_count}/${session.expected_count} matched · ${session.missing_count} missing · ${session.unexpected_count} unexpected`
+                    : `${manifestStatusLabel(session.manifest_status)} · ${session.matched_count} scanned · ${session.duplicate_count} duplicates`}
                 </p>
               </Link>
             ))}
@@ -87,5 +117,48 @@ export default function DashboardPage() {
         </section>
       </div>
     </AppShell>
+  );
+}
+
+function NewReceivingPanel({
+  title,
+  disabled,
+  creating,
+  primaryLabel,
+  secondaryLabel,
+  onPrimary,
+  onSecondary
+}: {
+  title: string;
+  disabled: boolean;
+  creating: boolean;
+  primaryLabel: string;
+  secondaryLabel: string;
+  onPrimary: () => void;
+  onSecondary: () => void;
+}) {
+  return (
+    <section className="rounded border border-line bg-white p-4">
+      <p className="mb-3 font-black">{title}</p>
+      <div className="grid gap-2">
+        <button
+          type="button"
+          onClick={onPrimary}
+          disabled={disabled}
+          className="touch-target flex w-full items-center justify-center gap-2 rounded bg-brand px-4 py-4 text-base font-black text-white"
+        >
+          <Plus size={22} />
+          {creating ? "Creating..." : primaryLabel}
+        </button>
+        <button
+          type="button"
+          onClick={onSecondary}
+          disabled={disabled}
+          className="touch-target rounded border border-line bg-white px-4 font-bold"
+        >
+          {secondaryLabel}
+        </button>
+      </div>
+    </section>
   );
 }

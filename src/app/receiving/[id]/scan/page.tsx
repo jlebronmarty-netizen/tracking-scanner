@@ -4,20 +4,26 @@ import { FormEvent, KeyboardEvent, PointerEvent, useCallback, useEffect, useMemo
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { AlertTriangle, CheckCircle2, Flag, Keyboard, RadioTower, ScanLine, Send, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, FileText, Flag, Keyboard, RadioTower, ScanLine, Send, XCircle } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { CameraScanner } from "@/components/CameraScanner";
+import { SessionModeBadge } from "@/components/SessionModeBadge";
 import { StatusPill } from "@/components/StatusPill";
+import { calculatePreManifestScanCounts, hasConfirmedManifest, manifestStatusLabel } from "@/lib/receiving/manifest-state";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
-import { getSession, listConfirmedExpected, listScans, processScan } from "@/lib/supabase/data";
+import { confirmOcrCorrectionAndProcessScan, getSession, listConfirmedExpected, listScans, processScan } from "@/lib/supabase/data";
 import { playScanFeedback } from "@/lib/feedback";
 import { normalizeTrackingNumber } from "@/lib/tracking/normalize";
-import { calculateReconciliation } from "@/lib/tracking/matching";
+import { calculateReconciliation, suggestOcrMismatchCorrection, type OcrMismatchSuggestion } from "@/lib/tracking/matching";
+import { sanitizeScannedBarcode, type SanitizedScan } from "@/lib/tracking/scan-sanitize";
+import { getSanitizedScannerValue } from "@/lib/tracking/scan-display";
 import { queuePendingScan, readPendingScans, removePendingScan } from "@/lib/offline/scan-queue";
 import { readSettings } from "@/lib/settings";
 import type { ExpectedTracking, MatchStatus, PhysicalScan, ReceivingSession, ScanMethod } from "@/types/database";
 
-type LastResult = { status: MatchStatus; value: string };
+type LastResult = { status: MatchStatus; value: string; scanId?: string };
+type ScanDebug = SanitizedScan & { normalized: string };
+type ScanOcrMismatchSuggestion = OcrMismatchSuggestion & { scanId: string; rawScanValue: string; scanMethod: ScanMethod; barcodeFormat: string | null };
 
 export default function ScanPage() {
   const params = useParams<{ id: string }>();
@@ -27,6 +33,9 @@ export default function ScanPage() {
   const [scans, setScans] = useState<PhysicalScan[]>([]);
   const [scanValue, setScanValue] = useState("");
   const [lastResult, setLastResult] = useState<LastResult | null>(null);
+  const [scanDebug, setScanDebug] = useState<ScanDebug | null>(null);
+  const [ocrSuggestion, setOcrSuggestion] = useState<ScanOcrMismatchSuggestion | null>(null);
+  const [dismissedOcrSuggestionScanIds, setDismissedOcrSuggestionScanIds] = useState<string[]>([]);
   const [scanMethod, setScanMethod] = useState<ScanMethod>("BLUETOOTH_SCANNER");
   const [cameraActive, setCameraActive] = useState(false);
   const [error, setError] = useState("");
@@ -56,12 +65,19 @@ export default function ScanPage() {
     expected.map((item) => ({ id: item.id, tracking_number_normalized: item.tracking_number_normalized })),
     scans
   );
+  const manifestConfirmed = hasConfirmedManifest(session);
+  const preManifestCounts = calculatePreManifestScanCounts(scans);
+  const storedOcrSuggestion = !manifestConfirmed || ocrSuggestion ? null : findStoredOcrSuggestion(scans, expected, dismissedOcrSuggestionScanIds);
+  const visibleOcrSuggestion = ocrSuggestion ?? storedOcrSuggestion;
 
   async function submitScan(raw: string, method: ScanMethod, barcodeFormat: string | null = null) {
-    const trimmed = raw.trim();
+    const sanitized = sanitizeScannedBarcode(raw, barcodeFormat);
+    const trimmed = sanitized.sanitizedValue.trim();
     if (!trimmed) return;
     setError("");
+    setOcrSuggestion(null);
     const normalized = normalizeTrackingNumber(trimmed).normalized;
+    setScanDebug({ ...sanitized, normalized });
     const now = Date.now();
     if (normalized && normalized === lastSubmitRef.current.normalized && now - lastSubmitRef.current.submittedAt < 700) {
       setScanValue("");
@@ -71,13 +87,23 @@ export default function ScanPage() {
     lastSubmitRef.current = { normalized, submittedAt: now };
     try {
       const supabase = createSupabaseBrowserClient();
-      const scan = await processScan(supabase, params.id, trimmed, method, barcodeFormat);
+      const scan = await processScan(supabase, params.id, raw, method, barcodeFormat);
       setScans((current) => [scan, ...current]);
-      setLastResult({ status: scan.match_status, value: scan.tracking_number_normalized });
+      setLastResult({ status: scan.match_status, value: scan.tracking_number_normalized, scanId: scan.id });
+      if (manifestConfirmed && scan.match_status === "UNEXPECTED") {
+        const suggestion = suggestOcrMismatchCorrection(scan.tracking_number_normalized, expected, scans);
+        setOcrSuggestion(suggestion ? {
+          ...suggestion,
+          scanId: scan.id,
+          rawScanValue: sanitized.rawScannerValue,
+          scanMethod: method,
+          barcodeFormat
+        } : null);
+      }
       if (settings) playScanFeedback(scan.match_status, settings);
       await refresh();
     } catch (caught) {
-      queuePendingScan({ sessionId: params.id, raw: trimmed, normalized, scanMethod: method, barcodeFormat });
+      queuePendingScan({ sessionId: params.id, raw, normalized, scanMethod: method, barcodeFormat });
       setPendingCount((count) => count + 1);
       setLastResult({ status: "INVALID", value: normalized || trimmed });
       setError(caught instanceof Error ? `Network or Supabase issue. Scan queued locally. ${caught.message}` : "Scan queued locally.");
@@ -95,6 +121,27 @@ export default function ScanPage() {
       removePendingScan(scan.id);
     }
     await refresh();
+  }
+
+  async function confirmOcrCorrection() {
+    const suggestion = visibleOcrSuggestion;
+    if (!suggestion) return;
+    const supabase = createSupabaseBrowserClient();
+    const scan = await confirmOcrCorrectionAndProcessScan(
+      supabase,
+      params.id,
+      suggestion.expectedTrackingId,
+      suggestion.scanId,
+      suggestion.rawScanValue,
+      suggestion.scanMethod,
+      suggestion.barcodeFormat
+    );
+    setOcrSuggestion(null);
+    setScans((current) => [scan, ...current.filter((item) => item.id !== scan.id)]);
+    setLastResult({ status: scan.match_status, value: scan.tracking_number_normalized, scanId: scan.id });
+    if (settings) playScanFeedback(scan.match_status, settings);
+    await refresh();
+    window.setTimeout(() => inputRef.current?.focus(), 20);
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -126,21 +173,69 @@ export default function ScanPage() {
     <AppShell title="Scanning">
       <div className="space-y-4" onPointerDown={recoverScannerFocus}>
         <section className="rounded border border-line bg-white p-4">
-          <p className="text-sm font-semibold uppercase text-zinc-600">{session?.session_number ?? "Receiving session"}</p>
-          <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-            <Metric label="Expected" value={totals.expectedCount} />
-            <Metric label="Scanned Unique" value={totals.matchedUniqueCount} />
-            <Metric label="Remaining" value={totals.remainingCount} />
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <p className="text-sm font-semibold uppercase text-zinc-600">{session?.session_number ?? "Receiving session"}</p>
+              {session ? <p className="mt-1 text-sm font-bold text-zinc-700">{manifestStatusLabel(session.manifest_status)}</p> : null}
+            </div>
+            {session ? <SessionModeBadge mode={session.session_mode} /> : null}
           </div>
-          <div className="mt-3 h-3 overflow-hidden rounded bg-zinc-200">
-            <div className="h-full bg-brand" style={{ width: `${totals.progressPercent}%` }} />
-          </div>
+          {manifestConfirmed ? (
+            <>
+              <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+                <Metric label="Expected" value={totals.expectedCount} />
+                <Metric label="Scanned Unique" value={totals.matchedUniqueCount} />
+                <Metric label="Remaining" value={totals.remainingCount} />
+              </div>
+              <div className="mt-3 h-3 overflow-hidden rounded bg-zinc-200">
+                <div className="h-full bg-brand" style={{ width: `${totals.progressPercent}%` }} />
+              </div>
+            </>
+          ) : (
+            <div className="mt-3 grid grid-cols-2 gap-2 text-center">
+              <Metric label="Scanned Unique" value={preManifestCounts.scannedUniqueCount} />
+              <Metric label="Duplicates" value={preManifestCounts.duplicateScanCount} />
+            </div>
+          )}
           <div className="mt-3 flex items-center justify-center gap-2 rounded border border-green-200 bg-green-50 px-3 py-2 text-sm font-black text-success">
             <ScanLine size={18} />
             SCANNER READY
           </div>
+          {!manifestConfirmed ? (
+            <Link
+              className="touch-target mt-3 flex w-full items-center justify-center gap-2 rounded bg-brand px-4 py-4 text-lg font-black text-white"
+              href={`/receiving/${params.id}/import`}
+            >
+              <FileText size={22} />
+              ADD MANIFEST
+            </Link>
+          ) : null}
         </section>
         {lastResult ? <ResultBanner result={lastResult} /> : null}
+        {visibleOcrSuggestion ? (
+          <section className="rounded border border-amber-300 bg-amber-50 p-4 text-amber-950">
+            <p className="text-lg font-black">Possible OCR mismatch</p>
+            <p className="mt-2 text-sm font-semibold">Scanned value is not in the confirmed list, but one expected USPS value differs by {visibleOcrSuggestion.differingDigits} digit.</p>
+            <div className="mt-3 space-y-2 text-xs">
+              <p className="break-all font-mono">Expected: {visibleOcrSuggestion.expectedNormalized}</p>
+              <p className="break-all font-mono">Scanned: {visibleOcrSuggestion.scannedNormalized}</p>
+            </div>
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              <button className="touch-target rounded bg-brand px-4 font-bold text-white" onClick={confirmOcrCorrection}>
+                Confirm OCR Correction
+              </button>
+              <button
+                className="touch-target rounded border border-amber-300 bg-white px-4 font-bold"
+                onClick={() => {
+                  setOcrSuggestion(null);
+                  setDismissedOcrSuggestionScanIds((current) => [...new Set([...current, visibleOcrSuggestion.scanId])]);
+                }}
+              >
+                Keep As Unexpected
+              </button>
+            </div>
+          </section>
+        ) : null}
         <form onSubmit={handleSubmit} className="rounded border border-line bg-white p-4">
           <label className="text-sm font-bold">
             Bluetooth scanner / manual input
@@ -178,6 +273,16 @@ export default function ScanPage() {
           {cameraActive ? "Pause Camera" : "Use Camera Scanner"}
         </button>
         <CameraScanner active={cameraActive} onDetected={(value, format) => submitScan(value, "CAMERA", format).catch((caught) => setError(caught.message))} />
+        {scanDebug ? (
+          <details className="rounded border border-line bg-white p-3 text-sm">
+            <summary className="cursor-pointer font-bold">Scan diagnostics</summary>
+            <div className="mt-2 space-y-1">
+              <p className="break-all font-mono">Raw camera/HID value: {JSON.stringify(scanDebug.rawScannerValue)}</p>
+              <p className="break-all font-mono">Sanitized value: {scanDebug.sanitizedValue}</p>
+              <p>Barcode format: {scanDebug.barcodeFormat ?? "n/a"}</p>
+            </div>
+          </details>
+        ) : null}
         {pendingCount ? (
           <button className="touch-target w-full rounded border border-amber-300 bg-amber-50 px-4 font-bold text-warning" onClick={submitQueued}>
             Sync {pendingCount} queued scan{pendingCount === 1 ? "" : "s"}
@@ -186,24 +291,33 @@ export default function ScanPage() {
         {error ? <p className="rounded border border-red-200 bg-red-50 p-3 text-sm text-danger">{error}</p> : null}
         <section className="rounded border border-line bg-white p-4">
           <div className="mb-3 flex items-center justify-between">
-            <h2 className="font-bold">Live reconciliation</h2>
+            <h2 className="font-bold">{manifestConfirmed ? "Live reconciliation" : "Physical scans"}</h2>
           </div>
-          <div className="grid grid-cols-2 gap-2 text-sm">
-            <Metric label="Unexpected" value={totals.unexpectedUniqueCount} />
-            <Metric label="Duplicates" value={totals.duplicateScanCount} />
-          </div>
-          <details className="mt-4">
-            <summary className="cursor-pointer font-bold">Remaining ({missing.length})</summary>
-            <div className="mt-2 max-h-56 space-y-2 overflow-auto">
-              {missing.map((item) => <p key={item.id} className="break-all rounded bg-surface p-2 font-mono text-sm">{item.tracking_number_normalized}</p>)}
+          {manifestConfirmed ? (
+            <>
+              <div className="grid grid-cols-2 gap-2 text-sm">
+                <Metric label="Unexpected" value={totals.unexpectedUniqueCount} />
+                <Metric label="Duplicates" value={totals.duplicateScanCount} />
+              </div>
+              <details className="mt-4">
+                <summary className="cursor-pointer font-bold">Remaining ({missing.length})</summary>
+                <div className="mt-2 max-h-56 space-y-2 overflow-auto">
+                  {missing.map((item) => <p key={item.id} className="break-all rounded bg-surface p-2 font-mono text-sm">{item.tracking_number_normalized}</p>)}
+                </div>
+              </details>
+            </>
+          ) : (
+            <div className="grid grid-cols-2 gap-2 text-sm">
+              <Metric label="Scanned Unique" value={preManifestCounts.scannedUniqueCount} />
+              <Metric label="Duplicates" value={preManifestCounts.duplicateScanCount} />
             </div>
-          </details>
+          )}
           <details className="mt-4">
             <summary className="cursor-pointer font-bold">Recent scans</summary>
             <div className="mt-2 space-y-2">
               {scans.slice(0, 20).map((scan) => (
                 <div key={scan.id} className="flex items-center justify-between gap-2 rounded bg-surface p-2">
-                  <span className="min-w-0 break-all font-mono text-sm">{scan.tracking_number_normalized}</span>
+                  <span className="min-w-0 break-all font-mono text-sm">{getSanitizedScannerValue(scan)}</span>
                   <StatusPill status={scan.match_status} />
                 </div>
               ))}
@@ -236,7 +350,8 @@ function ResultBanner({ result }: { result: LastResult }) {
     MATCHED: { icon: <CheckCircle2 size={42} />, title: "MATCH", classes: "border-green-200 bg-green-50 text-success" },
     UNEXPECTED: { icon: <XCircle size={42} />, title: "NOT IN LIST", classes: "border-red-200 bg-red-50 text-danger" },
     DUPLICATE: { icon: <AlertTriangle size={42} />, title: "ALREADY SCANNED", classes: "border-amber-200 bg-amber-50 text-warning" },
-    INVALID: { icon: <XCircle size={42} />, title: "INVALID", classes: "border-zinc-300 bg-zinc-50 text-zinc-700" }
+    INVALID: { icon: <XCircle size={42} />, title: "INVALID", classes: "border-zinc-300 bg-zinc-50 text-zinc-700" },
+    PENDING_MANIFEST: { icon: <ScanLine size={42} />, title: "SCANNED", classes: "border-blue-200 bg-blue-50 text-blue-700" }
   } satisfies Record<MatchStatus, { icon: ReactNode; title: string; classes: string }>;
   const selected = config[result.status];
   return (
@@ -263,6 +378,28 @@ function MethodButton({ active, onClick, icon, label }: { active: boolean; onCli
       {label}
     </button>
   );
+}
+
+function findStoredOcrSuggestion(
+  scans: PhysicalScan[],
+  expected: ExpectedTracking[],
+  dismissedScanIds: string[]
+): ScanOcrMismatchSuggestion | null {
+  for (const scan of scans) {
+    if (scan.match_status !== "UNEXPECTED") continue;
+    if (dismissedScanIds.includes(scan.id)) continue;
+    const suggestion = suggestOcrMismatchCorrection(scan.tracking_number_normalized, expected, scans);
+    if (suggestion) {
+      return {
+        ...suggestion,
+        scanId: scan.id,
+        rawScanValue: scan.raw_scanner_value ?? scan.tracking_number_raw,
+        scanMethod: scan.scan_method,
+        barcodeFormat: scan.barcode_format
+      };
+    }
+  }
+  return null;
 }
 
 function CameraIcon() {

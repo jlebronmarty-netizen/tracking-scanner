@@ -7,6 +7,7 @@ import { AppShell } from "@/components/AppShell";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { confirmExpectedList, deleteExpected, getSession, listExpected, upsertExpectedValue } from "@/lib/supabase/data";
 import { normalizeTrackingNumber } from "@/lib/tracking/normalize";
+import { trackingEquivalenceKey } from "@/lib/tracking/usps-equivalence";
 import type { ExpectedTracking, ReceivingSession } from "@/types/database";
 
 export default function ReviewPage() {
@@ -32,12 +33,15 @@ export default function ReviewPage() {
 
   const duplicateValues = useMemo(() => {
     const counts = new Map<string, number>();
-    items.forEach((item) => counts.set(item.tracking_number_normalized, (counts.get(item.tracking_number_normalized) ?? 0) + 1));
+    items.forEach((item) => {
+      const key = trackingEquivalenceKey(item.tracking_number_normalized);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    });
     return new Set([...counts.entries()].filter(([, count]) => count > 1).map(([value]) => value));
   }, [items]);
 
   const needsReviewCount = useMemo(
-    () => items.filter((item) => normalizeTrackingNumber(item.tracking_number_raw).warnings.length > 0 || duplicateValues.has(item.tracking_number_normalized)).length,
+    () => items.filter((item) => normalizeTrackingNumber(item.tracking_number_raw).warnings.length > 0 || duplicateValues.has(trackingEquivalenceKey(item.tracking_number_normalized))).length,
     [duplicateValues, items]
   );
 
@@ -86,9 +90,9 @@ export default function ReviewPage() {
           <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
             <Metric label="Pages" value={parseImportedPageCount(session?.original_filename)} />
             <Metric label="Detected" value={items.length} />
-            <Metric label="Unique" value={new Set(items.map((item) => item.tracking_number_normalized)).size} />
-            <Metric label="Duplicates" value={duplicateValues.size} />
+            <Metric label="Verified" value={items.filter((item) => item.verification_status === "VERIFIED" || item.verification_status === "RECOVERED").length} />
             <Metric label="Needs Review" value={needsReviewCount} />
+            <Metric label="Duplicates" value={duplicateValues.size} />
           </div>
         </div>
         <div className="rounded border border-line bg-white p-4">
@@ -107,7 +111,7 @@ export default function ReviewPage() {
           {items.map((item) => {
             const normalized = normalizeTrackingNumber(item.tracking_number_raw);
             const warnings = new Set(normalized.warnings);
-            if (duplicateValues.has(item.tracking_number_normalized)) warnings.add("DUPLICATE");
+            if (duplicateValues.has(trackingEquivalenceKey(item.tracking_number_normalized))) warnings.add("DUPLICATE");
             const hasWarnings = warnings.size > 0;
             return (
               <article key={item.id} className="rounded border border-line bg-white p-3">
@@ -122,7 +126,23 @@ export default function ReviewPage() {
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="break-all font-mono text-base font-bold">{item.tracking_number_normalized}</p>
-                      <p className="mt-1 text-xs text-zinc-600">{item.carrier ?? "Unknown carrier"} · {item.extraction_method}</p>
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
+                        <p className="text-xs text-zinc-600">{item.carrier ?? "Unknown carrier"} · {item.extraction_method}</p>
+                        <VerificationBadge status={item.verification_status} />
+                      </div>
+                      {item.verification_reason ? <p className="mt-1 text-xs text-zinc-600">{item.verification_reason}</p> : null}
+                      {Array.isArray(item.ocr_observations) && item.ocr_observations.length ? (
+                        <details className="mt-2">
+                          <summary className="cursor-pointer text-xs font-bold text-zinc-700">OCR observations</summary>
+                          <div className="mt-1 space-y-1">
+                            {item.ocr_observations.map((observation, index) => (
+                              <p key={`${item.id}-${index}`} className="break-all font-mono text-xs text-zinc-700">
+                                {typeof observation === "object" && observation && "source" in observation ? String(observation.source) : "ocr"}: {typeof observation === "object" && observation && "candidate" in observation ? String(observation.candidate ?? "") : JSON.stringify(observation)}
+                              </p>
+                            ))}
+                          </div>
+                        </details>
+                      ) : null}
                       {hasWarnings ? (
                         <p className="mt-2 flex items-center gap-1 text-xs font-semibold text-warning">
                           <AlertTriangle size={14} />
@@ -160,6 +180,17 @@ export default function ReviewPage() {
       </div>
     </AppShell>
   );
+}
+
+function VerificationBadge({ status }: { status: ExpectedTracking["verification_status"] }) {
+  if (!status) return null;
+  const classes = {
+    VERIFIED: "border-green-200 bg-green-50 text-success",
+    RECOVERED: "border-green-200 bg-green-50 text-success",
+    REVIEW_REQUIRED: "border-amber-300 bg-amber-50 text-warning",
+    MANUALLY_CONFIRMED: "border-blue-200 bg-blue-50 text-blue-700"
+  }[status];
+  return <span className={`inline-flex rounded border px-2 py-1 text-xs font-black ${classes}`}>{status.replace("_", " ")}</span>;
 }
 
 function Metric({ label, value }: { label: string; value: number }) {

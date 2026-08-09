@@ -119,6 +119,43 @@ PS Form 3883-A`;
     expect(result.diagnostics?.usps?.rightColumn).toEqual({ expected: 11, rowsDetected: 11, accepted: 11 });
   });
 
+  it("does not invent rows on a sparse 5-item USPS page", () => {
+    const result = extractUspsFirmDeliveryReceiptCandidates({
+      text: knownUspsHeader(),
+      uspsRegions: {
+        leftText: `${buildColumnText(5, 1)}
+16 unreadable noisy row-like text`,
+        rightText: ""
+      }
+    });
+    expect(result.candidates).toHaveLength(5);
+    expect(result.diagnostics?.usps?.expectedRows).toBe(5);
+    expect(result.diagnostics?.usps?.leftColumn).toEqual({ expected: 5, rowsDetected: 6, accepted: 5 });
+    expect(result.diagnostics?.usps?.rightColumn).toEqual({ expected: 0, rowsDetected: 0, accepted: 0 });
+    expect(result.diagnostics?.usps?.unresolvedRows).toEqual([]);
+    expect(result.diagnostics?.usps?.needsReviewCount).toBe(0);
+  });
+
+  it("keeps a 50-item USPS page at 50", () => {
+    const result = extractUspsFirmDeliveryReceiptCandidates(buildRegionInput(50));
+    expect(result.candidates).toHaveLength(50);
+    expect(result.diagnostics?.usps?.expectedRows).toBe(50);
+  });
+
+  it("supports a 49 of 50 readable page without making unresolved rows confirmed candidates", () => {
+    const result = extractUspsFirmDeliveryReceiptCandidates({
+      text: knownUspsHeader(),
+      uspsRegions: {
+        leftText: buildColumnText(25, 1),
+        rightText: buildColumnText(25, 26, new Set([50]))
+      }
+    });
+    expect(result.candidates).toHaveLength(49);
+    expect(result.diagnostics?.usps?.expectedRows).toBe(50);
+    expect(result.diagnostics?.usps?.unresolvedRows).toEqual([50]);
+    expect(result.diagnostics?.usps?.needsReviewCount).toBe(1);
+  });
+
   it("accepts the observed longer USPS Article Number in a valid known-form row", () => {
     const observed = "4200072900133434650106151107800195";
     const result = extractUspsFirmDeliveryReceiptCandidates({
@@ -445,6 +482,138 @@ PS Form 3665
     expect(repaired.diagnostics?.usps?.trueManifestDuplicateCount).toBe(0);
   });
 
+  it("preserves full USPS routing-prefixed manifest values through extraction", () => {
+    const fullValue = "420007299261290367783449805649";
+    const result = extractUspsFirmDeliveryReceiptCandidates({
+      text: knownUspsHeader(),
+      uspsRegions: {
+        leftText: `1  ${fullValue}`,
+        rightText: ""
+      }
+    });
+
+    expect(result.candidates[0].rawText).toBe(fullValue);
+    expect(result.candidates[0].normalized).toBe(fullValue);
+    expect(result.candidates[0].verificationStatus).toBe("VERIFIED");
+    expect(result.diagnostics?.usps?.verifiedCount).toBe(1);
+  });
+
+  it("does not mark noisy trailing handwritten artifacts as review when candidate is clean", () => {
+    const result = extractUspsFirmDeliveryReceiptCandidates({
+      text: knownUspsHeader(),
+      uspsRegions: {
+        leftText: [
+          `1  ${uspsValue(1)} +`,
+          `2  ${uspsValue(2)} ~ '"`,
+          `3  ${uspsValue(3)} ✓`,
+          `4  ${uspsValue(4).slice(0, 11)} ${uspsValue(4).slice(11)}`
+        ].join("\n"),
+        rightText: ""
+      }
+    });
+
+    expect(result.candidates).toHaveLength(4);
+    expect(result.diagnostics?.usps?.verifiedCount).toBe(4);
+    expect(result.diagnostics?.usps?.reviewRequiredCount).toBe(0);
+    expect(result.diagnostics?.usps?.needsReviewCount).toBe(0);
+    expect(result.diagnostics?.usps?.rowDiagnostics[0].rawText).toContain("+");
+    expect(result.diagnostics?.usps?.rowDiagnostics[0].ocrObservations?.[0].candidate).toBe(uspsValue(1));
+    expect(result.diagnostics?.usps?.rowDiagnostics[0].candidateRaw).toBe(uspsValue(1));
+    expect(result.candidates[0].rawText).toBe(uspsValue(1));
+  });
+
+  it("promotes verified normalized USPS candidates to clean chosen manifest values", () => {
+    const spaced = "42000729926 1290367783449754879";
+    const spacedClean = "420007299261290367783449754879";
+    const quoted = "420007299205590368251108518703 Â«~~";
+    const quotedClean = "420007299205590368251108518703";
+    const prefixed = "Nn 420007209261290367783449928225";
+    const prefixedClean = "420007209261290367783449928225";
+    const plus = "420007299234690324992622346511 +";
+    const plusClean = "420007299234690324992622346511";
+    const result = extractUspsFirmDeliveryReceiptCandidates({
+      text: knownUspsHeader(),
+      uspsRegions: {
+        leftText: [
+          `1  ${spaced}`,
+          `2  ${quoted}`,
+          `3  ${prefixed}`,
+          `4  ${plus}`
+        ].join("\n"),
+        rightText: ""
+      }
+    });
+
+    expect(result.candidates.map((candidate) => candidate.rawText)).toEqual([
+      spacedClean,
+      quotedClean,
+      prefixedClean,
+      plusClean
+    ]);
+    expect(result.candidates.map((candidate) => candidate.normalized)).toEqual([
+      spacedClean,
+      quotedClean,
+      prefixedClean,
+      plusClean
+    ]);
+    expect(result.diagnostics?.usps?.rowDiagnostics.map((row) => row.candidateRaw)).toEqual([
+      spacedClean,
+      quotedClean,
+      prefixedClean,
+      plusClean
+    ]);
+    expect(result.diagnostics?.usps?.rowDiagnostics[1].rawText).toContain("Â«~~");
+    expect(result.diagnostics?.usps?.rowDiagnostics[1].ocrObservations?.[0].rawText).toContain("Â«~~");
+    expect(result.diagnostics?.usps?.rowDiagnostics[2].rawText).toContain("Nn");
+    expect(result.diagnostics?.usps?.verifiedCount).toBe(4);
+    expect(result.diagnostics?.usps?.needsReviewCount).toBe(0);
+  });
+
+  it("keeps review-required USPS rows flagged instead of marking them verified", () => {
+    const baseOnly = "9261290367783449805649 +~";
+    const result = extractUspsFirmDeliveryReceiptCandidates({
+      text: knownUspsHeader(),
+      uspsRegions: {
+        leftText: "",
+        rightText: "",
+        leftLines: [ocrLine(`1  ${baseOnly}`, 110, 18)]
+      }
+    });
+
+    expect(result.candidates[0].rawText).toBe("9261290367783449805649");
+    expect(result.candidates[0].verificationStatus).toBe("REVIEW_REQUIRED");
+    expect(result.diagnostics?.usps?.reviewRequiredCount).toBe(1);
+    expect(result.diagnostics?.usps?.needsReviewCount).toBe(1);
+    expect(result.diagnostics?.usps?.verifiedCount).toBe(0);
+  });
+
+  it("does not append isolated trailing OCR digits to USPS Article Numbers", () => {
+    const result = extractUspsFirmDeliveryReceiptCandidates({
+      text: knownUspsHeader(),
+      uspsRegions: {
+        leftText: `1  ${uspsValue(1)} 2`,
+        rightText: ""
+      }
+    });
+
+    expect(result.candidates[0].normalized).toBe(uspsValue(1));
+    expect(result.diagnostics?.usps?.rowDiagnostics[0].ocrObservations?.[0].rawText).toContain(" 2");
+  });
+
+  it("marks manually repaired USPS rows as manually confirmed", () => {
+    const result = extractUspsFirmDeliveryReceiptCandidates({
+      text: knownUspsHeader(),
+      uspsRegions: {
+        leftText: "1 unreadable article",
+        rightText: ""
+      }
+    });
+    const repaired = applyManualUspsRowRepair(result, 1, "420007299261290367783449805649");
+
+    expect(repaired.candidates[0].verificationStatus).toBe("MANUALLY_CONFIRMED");
+    expect(repaired.diagnostics?.usps?.manualCorrectionCount).toBe(1);
+  });
+
   it("accepts clear Article Number lines when OCR misses row labels", () => {
     const result = extractUspsFirmDeliveryReceiptCandidates({
       text: knownUspsHeader(),
@@ -634,11 +803,11 @@ function uspsValue(index: number) {
   return `940011189922385692${String(8400 + index).padStart(4, "0")}`;
 }
 
-function ocrLine(text: string, y: number) {
+function ocrLine(text: string, y: number, confidence = 92) {
   return {
     text,
-    confidence: 92,
+    confidence,
     bbox: { x0: 10, y0: y, x1: 300, y1: y + 18 },
-    words: [{ text, confidence: 92, bbox: { x0: 10, y0: y, x1: 300, y1: y + 18 } }]
+    words: [{ text, confidence, bbox: { x0: 10, y0: y, x1: 300, y1: y + 18 } }]
   };
 }

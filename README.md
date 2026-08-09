@@ -36,6 +36,13 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=...
 
 Apply the migrations in `supabase/migrations/` through the Supabase SQL editor or CLI.
 
+Migration chain note:
+
+- `0001` through `0008` represent the current intended database state.
+- `0004_field_reliability_overrides.sql` is retained for history and fresh empty bootstrap order, but it failed on the existing production Supabase project because its completed-scan backfill can trip completed-session immutability on live data.
+- For the existing repaired Supabase project, do not rerun `0004`; `0005_field_reliability_migration_repair.sql` is the safe additive repair that was applied after that failed attempt.
+- No migration newer than `0008` is currently pending.
+
 ## Development
 
 ```bash

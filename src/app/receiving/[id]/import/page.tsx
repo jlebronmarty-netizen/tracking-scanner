@@ -5,11 +5,12 @@ import { useParams, useRouter } from "next/navigation";
 import { Camera, FileText, ImageIcon, Keyboard, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
-import { replaceExpectedFromCandidates } from "@/lib/supabase/data";
+import { recordManifestOverride, replaceExpectedFromCandidates } from "@/lib/supabase/data";
 import { applyManualUspsRowRepair, extractTrackingCandidatesFromText, type TrackingCandidate } from "@/lib/tracking/extract";
 import { normalizeTrackingNumber } from "@/lib/tracking/normalize";
 import { extractFromImage, extractFromPdf } from "@/lib/ocr/browser-ocr";
 import { aggregateManifestPages, type ManifestPage } from "@/lib/tracking/manifest";
+import { trackingEquivalenceKey } from "@/lib/tracking/usps-equivalence";
 
 type ImportPageItem = ManifestPage & {
   file?: File;
@@ -23,6 +24,7 @@ export default function ImportPage() {
   const [manualValue, setManualValue] = useState("");
   const [pages, setPages] = useState<ImportPageItem[]>([]);
   const [rowManualValues, setRowManualValues] = useState<Record<string, string>>({});
+  const [ignoredRows, setIgnoredRows] = useState<Record<string, true>>({});
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const aggregate = aggregateManifestPages(pages);
@@ -41,15 +43,20 @@ export default function ImportPage() {
       setError("Add at least one manifest page or tracking number before review.");
       return;
     }
-    if (aggregate.needsReviewCount > 0) {
-      setError("Resolve manifest rows marked Needs Review before confirming.");
-      return;
+    const unresolvedCount = effectiveUnresolvedRows().length;
+    if (unresolvedCount > 0) {
+      const confirmed = window.confirm(`${unresolvedCount} OCR row${unresolvedCount === 1 ? "" : "s"} remain unresolved. Continue with ${uniqueCandidates.length} confirmed tracking number${uniqueCandidates.length === 1 ? "" : "s"}?`);
+      if (!confirmed) {
+        setError("Fix unresolved rows or choose Continue With Confirmed Items.");
+        return;
+      }
     }
     const sourceType = pages.some((page) => page.sourceType === "PDF")
       ? "PDF"
       : pages.some((page) => page.sourceType === "IMAGE" || page.sourceType === "PHOTO")
         ? "IMAGE"
         : "TEXT_PASTE";
+    await recordUnresolvedOverrides(unresolvedCount);
     await saveCandidates(uniqueCandidates, sourceType, `${pages.length} manifest page${pages.length === 1 ? "" : "s"}`);
   }
 
@@ -152,6 +159,33 @@ export default function ImportPage() {
     setRowManualValues((current) => ({ ...current, [key]: "" }));
   }
 
+  function markNoPhysicalRow(pageId: string, rowNumber: number) {
+    setIgnoredRows((current) => ({ ...current, [`${pageId}:${rowNumber}`]: true }));
+  }
+
+  function effectiveUnresolvedRows() {
+    return pages.flatMap((page) => (page.result.diagnostics?.usps?.unresolvedRows ?? [])
+      .filter((rowNumber) => !ignoredRows[`${page.id}:${rowNumber}`])
+      .map((rowNumber) => ({ page, rowNumber })));
+  }
+
+  async function recordUnresolvedOverrides(unresolvedCount: number) {
+    const supabase = createSupabaseBrowserClient();
+    for (const page of pages) {
+      const diagnostics = page.result.diagnostics?.usps;
+      if (!diagnostics) continue;
+      for (const rowNumber of diagnostics.unresolvedRows) {
+        const key = `${page.id}:${rowNumber}`;
+        if (ignoredRows[key]) {
+          await recordManifestOverride(supabase, params.id, "NO_PHYSICAL_ROW", page.name, rowNumber, `Row ${rowNumber} unresolved by OCR`, "Operator marked no package on paper.");
+        }
+      }
+    }
+    if (unresolvedCount > 0) {
+      await recordManifestOverride(supabase, params.id, "CONTINUE_WITH_UNRESOLVED", "combined manifest", null, `${unresolvedCount} unresolved OCR row(s)`, `Operator continued with ${aggregate.uniqueCount} confirmed items.`);
+    }
+  }
+
   return (
     <AppShell title="Import Expected">
       <div className="space-y-5">
@@ -193,9 +227,10 @@ export default function ImportPage() {
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
             <Metric label="Pages" value={aggregate.pagesProcessed} />
             <Metric label="Detected" value={aggregate.detectedCount} />
+            <Metric label="Verified" value={aggregate.verifiedCount} />
             <Metric label="Unique" value={aggregate.uniqueCount} />
-            <Metric label="Duplicates" value={aggregate.duplicateCount} />
             <Metric label="Needs Review" value={aggregate.needsReviewCount} />
+            <Metric label="Duplicates" value={aggregate.duplicateCount} />
           </div>
           <div className="mt-4 space-y-2">
             {pages.map((page, index) => (
@@ -225,6 +260,8 @@ export default function ImportPage() {
                     rowManualValues={rowManualValues}
                     onManualValueChange={(rowNumber, value) => setRowManualValues((current) => ({ ...current, [`${page.id}:${rowNumber}`]: value }))}
                     onManualRepair={(rowNumber) => repairUspsRow(page.id, rowNumber)}
+                    ignoredRows={ignoredRows}
+                    onNoPhysicalRow={(rowNumber) => markNoPhysicalRow(page.id, rowNumber)}
                   />
                 ) : null}
               </article>
@@ -232,7 +269,7 @@ export default function ImportPage() {
             {pages.length === 0 ? <p className="text-sm text-zinc-600">Add all manifest pages before moving to review.</p> : null}
           </div>
           <button className="touch-target mt-4 w-full rounded bg-brand px-4 py-4 text-lg font-black text-white" onClick={confirmManifest}>
-            Review Combined Manifest
+            {effectiveUnresolvedRows().length ? "Continue With Confirmed Items" : "Review Combined Manifest"}
           </button>
         </section>
         <section className="rounded border border-line bg-white p-4">
@@ -261,10 +298,22 @@ export default function ImportPage() {
 function firstCandidatePerTracking(candidates: TrackingCandidate[]) {
   const seen = new Set<string>();
   return candidates.filter((candidate) => {
-    if (seen.has(candidate.normalized)) return false;
-    seen.add(candidate.normalized);
+    const key = trackingEquivalenceKey(candidate.normalized);
+    if (seen.has(key)) return false;
+    seen.add(key);
     return true;
   });
+}
+
+function VerificationBadge({ status }: { status?: TrackingCandidate["verificationStatus"] | null }) {
+  const label = status ?? "REVIEW_REQUIRED";
+  const classes = {
+    VERIFIED: "border-green-200 bg-green-50 text-success",
+    RECOVERED: "border-green-200 bg-green-50 text-success",
+    REVIEW_REQUIRED: "border-amber-300 bg-amber-50 text-warning",
+    MANUALLY_CONFIRMED: "border-blue-200 bg-blue-50 text-blue-700"
+  }[label];
+  return <span className={`inline-flex rounded border px-2 py-1 text-xs font-black ${classes}`}>{label.replace("_", " ")}</span>;
 }
 
 function ClassificationDiagnostics({ result }: { result: ImportPageItem["result"] }) {
@@ -292,7 +341,9 @@ function UspsDiagnostics({
   imagePreviewUrl,
   rowManualValues,
   onManualValueChange,
-  onManualRepair
+  onManualRepair,
+  ignoredRows,
+  onNoPhysicalRow
 }: {
   pageId: string;
   result: ImportPageItem["result"];
@@ -300,6 +351,8 @@ function UspsDiagnostics({
   rowManualValues: Record<string, string>;
   onManualValueChange: (rowNumber: number, value: string) => void;
   onManualRepair: (rowNumber: number) => void;
+  ignoredRows: Record<string, true>;
+  onNoPhysicalRow: (rowNumber: number) => void;
 }) {
   const diagnostics = result.diagnostics?.usps;
   if (!diagnostics) return null;
@@ -312,6 +365,7 @@ function UspsDiagnostics({
         <SmallMetric label="Expected" value={diagnostics.expectedRows} />
         <SmallMetric label="Rows detected" value={diagnostics.rowsDetected} />
         <SmallMetric label="Accepted" value={diagnostics.articleNumbersAccepted} />
+        <SmallMetric label="Verified" value={diagnostics.verifiedCount} />
         <SmallMetric label="Needs Review" value={diagnostics.needsReviewCount} />
       </div>
       <p className="mt-2 font-bold">
@@ -332,6 +386,35 @@ function UspsDiagnostics({
       {diagnostics.structuralWarnings.length ? (
         <p className="mt-2 font-bold">Structural review: {diagnostics.structuralWarnings.join(", ")}</p>
       ) : null}
+      <details className="mt-3">
+        <summary className="cursor-pointer font-bold">OCR verification ({diagnostics.verifiedCount} verified, {diagnostics.reviewRequiredCount} review)</summary>
+        <div className="mt-2 max-h-72 space-y-2 overflow-auto">
+          {diagnostics.rowDiagnostics.filter((row) => row.accepted).map((row) => (
+            <div key={`${row.rowNumber}-${row.source}-${row.candidateRaw}`} className="rounded bg-white/80 p-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-bold">Row {row.rowNumber}</p>
+                <VerificationBadge status={row.verificationStatus} />
+              </div>
+              <p className="mt-1 break-all font-mono text-xs">Chosen: {row.candidateRaw}</p>
+              <p className="mt-1 text-xs">Reason: {row.verificationReason ?? "n/a"}</p>
+              {row.ocrObservations?.length ? (
+                <details className="mt-2">
+                  <summary className="cursor-pointer text-xs font-bold">Observations</summary>
+                  <div className="mt-1 space-y-1">
+                    {row.ocrObservations.map((observation) => (
+                      <div key={`${row.rowNumber}-${observation.source}-${observation.rawText}`} className="space-y-0.5 break-all font-mono text-xs">
+                        <p>{observation.source}</p>
+                        <p>Raw OCR: {observation.rawText}</p>
+                        <p>Candidate: {observation.candidate ?? "none"}</p>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      </details>
       {diagnostics.recoveryDiagnostics.length ? (
         <div className="mt-3 rounded bg-white/75 p-2">
           <p className="font-bold">Targeted row recovery</p>
@@ -353,7 +436,11 @@ function UspsDiagnostics({
         <div className="mt-3 rounded border border-red-200 bg-red-50 p-3 text-red-950">
           <p className="font-black">UNRESOLVED ARTICLE NUMBER</p>
           <div className="mt-2 space-y-2">
-            {diagnostics.unresolvedRows.map((rowNumber) => (
+            {diagnostics.unresolvedRows.map((rowNumber) => ignoredRows[`${pageId}:${rowNumber}`] ? (
+              <div key={rowNumber} className="rounded bg-white/80 p-2 font-bold text-zinc-700">
+                Row {rowNumber} marked: No package on paper
+              </div>
+            ) : (
               <div key={rowNumber} className="grid gap-2 sm:grid-cols-[auto_1fr_auto] sm:items-center">
                 <label className="font-bold" htmlFor={`${pageId}-${rowNumber}`}>Row {rowNumber}</label>
                 <input
@@ -365,6 +452,9 @@ function UspsDiagnostics({
                 />
                 <button className="touch-target rounded bg-danger px-4 font-bold text-white" onClick={() => onManualRepair(rowNumber)}>
                   Apply
+                </button>
+                <button className="touch-target rounded border border-red-200 bg-white px-4 font-bold" onClick={() => onNoPhysicalRow(rowNumber)}>
+                  No Package On Paper
                 </button>
               </div>
             ))}

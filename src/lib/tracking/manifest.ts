@@ -14,6 +14,8 @@ export type ManifestAggregate = {
   uniqueCount: number;
   duplicateCount: number;
   needsReviewCount: number;
+  verifiedCount: number;
+  manualCorrectionCount: number;
   candidates: TrackingCandidate[];
   duplicateValues: Set<string>;
 };
@@ -42,6 +44,8 @@ export function aggregateManifestPages(pages: ManifestPage[]): ManifestAggregate
     duplicateCount: [...counts.values()].filter((count) => count > 1).reduce((total, count) => total + count - 1, 0),
     needsReviewCount: candidates.filter((candidate) => candidate.warnings.length > 0).length +
       pages.reduce((total, page) => total + (page.result.diagnostics?.usps?.needsReviewCount ?? 0), 0),
+    verifiedCount: pages.reduce((total, page) => total + (page.result.diagnostics?.usps?.verifiedCount ?? page.result.candidates.filter((candidate) => candidate.verificationStatus === "VERIFIED" || candidate.verificationStatus === "RECOVERED").length), 0),
+    manualCorrectionCount: pages.reduce((total, page) => total + (page.result.diagnostics?.usps?.manualCorrectionCount ?? page.result.candidates.filter((candidate) => candidate.verificationStatus === "MANUALLY_CONFIRMED").length), 0),
     candidates,
     duplicateValues
   };

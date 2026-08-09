@@ -1,5 +1,6 @@
 import { normalizeTrackingNumber, type TrackingWarning } from "./normalize";
 import { getUspsTrackingEquivalence } from "./usps-equivalence";
+import { buildUspsObservation, normalizeUspsOcrObservation, verifyUspsArticleObservations, type UspsOcrObservation, type UspsVerificationConfidence, type UspsVerificationStatus } from "./usps-verification";
 
 export type ExtractionMethod = "TEXT_PASTE" | "MANUAL" | "OCR" | "PDF_TEXT" | "USPS_FIRM_RECEIPT";
 
@@ -10,6 +11,12 @@ export type TrackingCandidate = {
   confidence: number | null;
   warnings: TrackingWarning[];
   extractionMethod: ExtractionMethod;
+  verificationStatus?: UspsVerificationStatus;
+  verificationConfidence?: UspsVerificationConfidence;
+  verificationReason?: string | null;
+  ocrObservations?: UspsOcrObservation[];
+  sourcePageName?: string | null;
+  sourceRowNumber?: number | null;
 };
 
 export type OcrBox = {
@@ -48,6 +55,11 @@ export type UspsRowDiagnostic = {
   source: "primary" | "recovery" | "targeted";
   observedRowNumber: number | null;
   bbox?: OcrBox | null;
+  verificationStatus?: UspsVerificationStatus;
+  verificationConfidence?: UspsVerificationConfidence;
+  verificationReason?: string | null;
+  ocrObservations?: UspsOcrObservation[];
+  rowImagePreviewUrl?: string | null;
 };
 
 export type UspsRowRecoveryDiagnostic = {
@@ -88,6 +100,9 @@ export type UspsExtractionDiagnostics = {
   rightColumn: { expected: number; rowsDetected: number; accepted: number };
   trueManifestDuplicateCount: number;
   rowDiagnostics: UspsRowDiagnostic[];
+  verifiedCount: number;
+  reviewRequiredCount: number;
+  manualCorrectionCount: number;
   structuralWarnings: string[];
   recoveryDiagnostics: UspsRowRecoveryDiagnostic[];
   unresolvedArticleRows: number;
@@ -235,29 +250,42 @@ export function extractUspsFirmDeliveryReceiptCandidates(input: string | Extract
       continue;
     }
 
-    const normalized = normalizeTrackingNumber(extraction.value);
+    const verification = verifyUspsArticleObservations([
+      buildUspsObservation(row.source, row.rawText, extraction.value, row.confidence)
+    ]);
+    const confirmedValue = verification.confirmedValue ?? extraction.value;
+    const normalized = normalizeTrackingNumber(confirmedValue);
     const duplicateCount = seen.get(normalized.normalized) ?? 0;
     seen.set(normalized.normalized, duplicateCount + 1);
     candidates.push({
-      rawText: extraction.value,
+      rawText: confirmedValue,
       normalized: normalized.normalized,
       carrier: normalized.carrier === "UNKNOWN" ? "USPS" : normalized.carrier,
       confidence: row.confidence,
       warnings: duplicateCount > 0 ? [...normalized.warnings, "DUPLICATE"] : normalized.warnings,
-      extractionMethod: "USPS_FIRM_RECEIPT"
+      extractionMethod: "USPS_FIRM_RECEIPT",
+      verificationStatus: verification.status,
+      verificationConfidence: verification.confidence,
+      verificationReason: verification.reason,
+      ocrObservations: verification.observations,
+      sourceRowNumber: row.rowNumber
     });
     rowDiagnostics.push({
       rowNumber: row.rowNumber,
       column: row.column,
       slotIndex: row.slotIndex,
       rawText: row.rawText,
-      candidateRaw: extraction.rawCandidate,
+      candidateRaw: confirmedValue,
       accepted: true,
       reason: null,
       rowLabelConfidence: row.rowLabelConfidence,
       source: row.source,
       observedRowNumber: row.observedRowNumber,
-      bbox: row.bbox
+      bbox: row.bbox,
+      verificationStatus: verification.status,
+      verificationConfidence: verification.confidence,
+      verificationReason: verification.reason,
+      ocrObservations: verification.observations
     });
   }
 
@@ -296,7 +324,12 @@ export function applyManualUspsRowRepair(result: ExtractionResult, rowNumber: nu
     carrier: normalized.carrier === "UNKNOWN" ? "USPS" : normalized.carrier,
     confidence: null,
     warnings: duplicateCount > 0 ? [...normalized.warnings, "DUPLICATE"] : normalized.warnings,
-    extractionMethod: "MANUAL"
+    extractionMethod: "MANUAL",
+    verificationStatus: "MANUALLY_CONFIRMED",
+    verificationConfidence: "HIGH",
+    verificationReason: "operator manually confirmed row value",
+    ocrObservations: [buildUspsObservation("manual", rawValue, rawValue, null)],
+    sourceRowNumber: rowNumber
   };
   const repairedRow: UspsRowDiagnostic = {
     rowNumber,
@@ -309,7 +342,11 @@ export function applyManualUspsRowRepair(result: ExtractionResult, rowNumber: nu
     rowLabelConfidence: "observed",
     source: "targeted",
     observedRowNumber: rowNumber,
-    bbox: null
+    bbox: null,
+    verificationStatus: "MANUALLY_CONFIRMED",
+    verificationConfidence: "HIGH",
+    verificationReason: "operator manually confirmed row value",
+    ocrObservations: [buildUspsObservation("manual", rawValue, rawValue, null)]
   };
   const rows = [...diagnostics.rowDiagnostics.filter((row) => row.rowNumber !== rowNumber), repairedRow];
   const candidates = [...result.candidates, candidate];
@@ -662,12 +699,12 @@ function isValidLabelForColumn(rowNumber: number, column: "left" | "right") {
 
 function extractArticleNumberFromRow(rawText: string): { value: string | null; rawCandidate: string | null; reason: string } {
   const withoutLeadingRow = rawText.replace(/^\s*\d{1,3}\s+/, "");
-  const compact = withoutLeadingRow.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const match = extractKnownFormArticleNumbers(compact)[0] ?? null;
-  if (match) {
-    return { value: match, rawCandidate: withoutLeadingRow, reason: "accepted" };
+  const normalizedObservation = normalizeUspsOcrObservation(withoutLeadingRow);
+  if (normalizedObservation.normalizedCandidate) {
+    return { value: normalizedObservation.normalizedCandidate, rawCandidate: normalizedObservation.normalizedCandidate, reason: "accepted" };
   }
 
+  const compact = withoutLeadingRow.toUpperCase().replace(/[^A-Z0-9]/g, "");
   const hasLongNumericFragment = /\d{8,}/.test(compact);
   if (hasLongNumericFragment) {
     return { value: null, rawCandidate: withoutLeadingRow, reason: "ocr_text_failed_usps_article_pattern" };
@@ -704,11 +741,16 @@ function buildUspsDiagnostics({
   const expectedRight = Math.max(expectedRowNumbers.length - 25, 0);
   const trueManifestDuplicateCount = countTrueManifestDuplicates(rows);
   const structuralWarnings = buildStructuralWarnings({ leftRows, rightRows, expectedRight });
-  const unresolvedRows = [...new Set([...missingRows, ...rejectedRows.map((row) => row.rowNumber)])].sort((a, b) => a - b);
+  const expectedSet = new Set(expectedRowNumbers);
+  const unresolvedRows = [...new Set([...missingRows, ...rejectedRows.filter((row) => expectedSet.has(row.rowNumber)).map((row) => row.rowNumber)])].sort((a, b) => a - b);
   const finalRecoveryDiagnostics = filterRecoveryDiagnosticsForFinalState(recoveryDiagnostics, rows, unresolvedRows);
   const unresolvedArticleRows = unresolvedRows.length;
   const structuralWarningCount = structuralWarnings.length;
-  const needsReviewCount = unresolvedArticleRows + trueManifestDuplicateCount;
+  const reviewRequiredRows = rows.filter((row) => row.verificationStatus === "REVIEW_REQUIRED");
+  const verifiedCount = rows.filter((row) => row.verificationStatus === "VERIFIED" || row.verificationStatus === "RECOVERED").length;
+  const manualCorrectionCount = rows.filter((row) => row.verificationStatus === "MANUALLY_CONFIRMED").length;
+  const reviewRequiredCount = reviewRequiredRows.length;
+  const needsReviewCount = unresolvedArticleRows + trueManifestDuplicateCount + reviewRequiredCount;
 
   return {
     totalOcrLines: layoutLineCount ?? text.split(/\r?\n/).filter((line) => line.trim()).length,
@@ -737,6 +779,9 @@ function buildUspsDiagnostics({
       accepted: rightRows.filter((row) => row.accepted).length
     },
     rowDiagnostics: rows,
+    verifiedCount,
+    reviewRequiredCount,
+    manualCorrectionCount,
     structuralWarnings,
     recoveryDiagnostics: finalRecoveryDiagnostics,
     unresolvedArticleRows,
@@ -781,10 +826,22 @@ function buildExpectedUspsRowNumbers(rows: UspsRowDiagnostic[]) {
   const base = Math.floor((Math.min(...rowNumbers) - 1) / 50) * 50;
   const leftRows = rows.filter((row) => row.column === "left");
   const rightRows = rows.filter((row) => row.column === "right");
-  const expectedLeft = rightRows.length > 0 ? 25 : Math.min(leftRows.length, 25);
-  const expectedRight = Math.min(rightRows.length, 25);
+  const rightAcceptedSlots = rightRows.filter((row) => row.accepted).map((row) => row.slotIndex);
+  const leftAcceptedSlots = leftRows.filter((row) => row.accepted).map((row) => row.slotIndex);
+  const rightRejectedSlots = rightRows.filter((row) => !row.accepted).map((row) => row.slotIndex);
+  const expectedLeft = rightAcceptedSlots.length > 0 ? 25 : Math.min(maxOrZero(leftAcceptedSlots), 25);
+  const expectedRight = Math.min(Math.max(maxOrZero(rightAcceptedSlots), boundedRejectedSlot(rightAcceptedSlots, rightRejectedSlots)), 25);
   const total = Math.min(expectedLeft + expectedRight, 50);
   return Array.from({ length: total }, (_, index) => base + index + 1);
+}
+
+function maxOrZero(values: number[]) {
+  return values.length ? Math.max(...values) : 0;
+}
+
+function boundedRejectedSlot(acceptedSlots: number[], rejectedSlots: number[]) {
+  const maxAccepted = maxOrZero(acceptedSlots);
+  return maxOrZero(rejectedSlots.filter((slot) => slot <= maxAccepted + 1));
 }
 
 function preferBestRowPerSlot(rows: UspsParsedRow[]) {
@@ -970,10 +1027,10 @@ function articleKey(rawText: string) {
 
 function extractKnownFormArticleNumbers(value: string) {
   const compact = value.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  return [
+  return [...new Set([
     ...(compact.match(uspsArticleNumber) ?? []),
     ...(compact.match(knownFormUspsNumericArticle) ?? [])
-  ];
+  ])].sort((a, b) => b.length - a.length);
 }
 
 function splitCompositeToken(token: string): string[] {
