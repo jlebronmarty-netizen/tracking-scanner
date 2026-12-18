@@ -31,3 +31,9 @@ Cutover: only after user approval, stop Odoo writes, migrate final delta, compar
 - Individual scan, repeated scan, different PMB cancel/confirm, continuous HID, recipient edit and camera, partial dispatch and returned packages.
 - Unauthorized/anonymous users cannot read or mutate PMB; approved users can see shared inventory; cross-user scan race rejects stale batch; receiving test data never changes real inventory.
 - Compare Odoo dashboard/history and receiving flow; verify backups/restore, audit events and production deployment configuration.
+
+## Validation on restored CPSI project — 2026-12-18
+- Tracking Scanner was resumed on the existing Free organization `CPSI - Apps`; original six public tables and existing authenticated account recovered, with zero receiving sessions, expected rows or scans.
+- SQL transaction smoke tests passed for import (3 valid, 1 duplicate, 1 invalid), non-member and anonymous denial, direct update denial, mixed-PMB confirmation, exact partial dispatch, stale-batch rejection, audit events and transfer of a completed confirmed production receipt; TEST, no-manifest and unmatched receipt sources rejected. All synthetic changes rolled back. Existing completed-session and scan-write protections were unchanged.
+- The hardened 0009 migration was applied via the dashboard SQL Editor, not the CLI migration history. Verified all three PMB tables have RLS enabled; inventory, events and PMB memberships empty. No customer data imported or live app deployment promoted. Do not rerun 0009 on this project: verify the installed schema before repairing migration history or making future migrations.
+- A pilot account must be explicitly enabled before runtime testing. Odoo remains the operational inventory until verified migration and approved cutover.
