@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { ClipboardList, History, Plus, Search } from "lucide-react";
+import { ClipboardList, History, Package, Plus, Search } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { SessionModeBadge } from "@/components/SessionModeBadge";
 import { hasConfirmedManifest, manifestStatusLabel } from "@/lib/receiving/manifest-state";
@@ -42,6 +42,8 @@ export default function DashboardPage() {
   return (
     <AppShell title="Dashboard">
       <div className="space-y-5">
+        <Link href="/inventory" className="flex items-center gap-4 rounded border border-line bg-white p-4"><Package className="text-brand" size={28}/><div><p className="text-lg font-bold">PMB Package Manager</p><p className="text-sm text-zinc-600">Inventory, CSV import and Scan &amp; Dispatch</p></div></Link>
+        <h2 className="text-xl font-black">Tracking Scanner · Receiving</h2>
         <div className="grid gap-3 sm:grid-cols-2">
           <NewReceivingPanel
             title="New Test Receiving"

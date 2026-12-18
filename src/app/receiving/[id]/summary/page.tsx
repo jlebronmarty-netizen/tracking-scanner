@@ -41,6 +41,20 @@ export default function SummaryPage() {
     load().catch((caught) => setError(caught.message));
   }, [load]);
 
+  function exportInventoryCsv() {
+    if (!session || session.session_mode !== "PRODUCTION" || session.status !== "COMPLETED" || !hasConfirmedManifest(session)) return;
+    const ids = new Set(scans.filter(s => s.match_status === "MATCHED").map(s => s.expected_tracking_id));
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Puerto_Rico", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(session.completed_at ?? session.created_at));
+    const part = (type: string) => today.find(p => p.type === type)?.value ?? "";
+    const date = [part("year"), part("month"), part("day")].join("-");
+    const escapeCsv = (value: string) => '"' + value.replace(/"/g, '""') + '"';
+    const rows = expected.filter(p => ids.has(p.id)).map(p => [p.tracking_number_normalized, "", "", "", date, session.id].map(escapeCsv).join(","));
+    const blob = new Blob([["tracking_number,name,pmb,package_type,receipt_date,receiving_session_id", ...rows].join("\r\n")], {type:"text/csv;charset=utf-8"});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a"); a.href=url; a.download="pmb-receiving-"+session.session_number+".csv";a.click();
+    window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+
   async function finish() {
     if (!session || !hasConfirmedManifest(session)) return;
     const supabase = createSupabaseBrowserClient();
@@ -119,6 +133,13 @@ export default function SummaryPage() {
             </button>
           ) : null}
         </section>
+        {session?.session_mode === "PRODUCTION" && session.status === "COMPLETED" && manifestConfirmed && sections.matched.length > 0 ? (
+          <section className="rounded border border-line bg-white p-4">
+            <h2 className="font-bold">Transfer matched packages to PMB inventory</h2>
+            <p className="mt-1 text-sm text-zinc-600">Export only physically matched packages. Complete customer name, PMB and package type before importing. No inventory records are created by export.</p>
+            <div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={exportInventoryCsv} className="touch-target rounded bg-brand px-4 font-bold text-white">Download inventory CSV ({sections.matched.length})</button><Link className="touch-target flex items-center rounded border border-line px-3 font-bold" href="/inventory">Open inventory</Link></div>
+          </section>
+        ) : null}
         {error ? <p className="rounded border border-red-200 bg-red-50 p-3 text-sm text-danger">{error}</p> : null}
         {!manifestConfirmed && session?.status !== "COMPLETED" ? (
           <section className="rounded border border-amber-300 bg-amber-50 p-4 text-amber-950">
