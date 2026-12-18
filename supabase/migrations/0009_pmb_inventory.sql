@@ -84,7 +84,8 @@ begin
       if reason is null and not exists (
         select 1 from public.receiving_sessions s join public.physical_scans ps on ps.session_id=s.id
         where s.id=source_id and s.user_id=auth.uid() and s.session_mode='PRODUCTION'
-          and s.status='COMPLETED' and ps.match_status='MATCHED'
+          and s.status='COMPLETED' and s.manifest_status in ('CONFIRMED','CONFIRMED_WITH_WARNINGS')
+          and ps.match_status='MATCHED' and ps.expected_tracking_id is not null
           and ps.tracking_number_normalized=upper(regexp_replace(tr,'[[:space:]]+','','g'))
       ) then reason:='Tracking not verified in your completed production receiving'; end if;
     end if;
