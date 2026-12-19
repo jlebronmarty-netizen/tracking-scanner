@@ -53,19 +53,19 @@ function ResetForm() {
   }
 
   return <main className="grid min-h-screen place-items-center bg-surface px-4 py-8">
-    <section className="w-full max-w-sm rounded border border-line bg-white p-5 shadow-soft">
+    <section className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-soft sm:p-8">
       <h1 className="text-2xl font-bold">Reset your password</h1>
       {state === "loading" && <p className="mt-3">Checking recovery session...</p>}
       {state === "invalid" && <p role="alert" className="mt-3">Recovery link expired or opened in another browser. Return to login and request a new link.</p>}
       {state === "ready" && <form onSubmit={submit} className="mt-5 space-y-4">
         <label className="block text-sm font-semibold">New password
-          <input type="password" autoComplete="new-password" minLength={8} required value={password} onChange={event=>setPassword(event.target.value)} className="mt-1 h-12 w-full rounded border border-line px-3"/>
+          <input type="password" autoComplete="new-password" minLength={8} required value={password} onChange={event=>setPassword(event.target.value)} className="mt-1 h-12 w-full rounded-lg border border-line px-3"/>
         </label>
         <label className="block text-sm font-semibold">Confirm password
-          <input type="password" autoComplete="new-password" minLength={8} required value={confirmation} onChange={event=>setConfirmation(event.target.value)} className="mt-1 h-12 w-full rounded border border-line px-3"/>
+          <input type="password" autoComplete="new-password" minLength={8} required value={confirmation} onChange={event=>setConfirmation(event.target.value)} className="mt-1 h-12 w-full rounded-lg border border-line px-3"/>
         </label>
         {error && <p role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-danger">{error}</p>}
-        <button disabled={busy} className="touch-target w-full rounded bg-brand px-4 font-bold text-white">{busy ? "Updating..." : "Update password"}</button>
+        <button disabled={busy} className="touch-target w-full rounded-lg bg-brand px-4 font-bold text-white">{busy ? "Updating..." : "Update password"}</button>
       </form>}
       <Link href="/login" className="mt-4 block text-center text-sm font-semibold text-brand">Return to login</Link>
     </section>

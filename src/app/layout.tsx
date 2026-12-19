@@ -3,12 +3,12 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Tracking Scanner",
-  description: "Mobile package receiving and tracking reconciliation.",
+  title: "CPSI Package Manager",
+  description: "PMB inventory, package dispatch and receiving reconciliation.",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
-    title: "Tracking Scanner",
+    title: "CPSI Package Manager",
     statusBarStyle: "default"
   }
 };
@@ -16,7 +16,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#0F766E"
+  themeColor: "#714B67"
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {

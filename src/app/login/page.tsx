@@ -61,13 +61,13 @@ function LoginForm() {
 
   return (
     <main className="grid min-h-screen place-items-center bg-surface px-4 py-8">
-      <section className="w-full max-w-sm rounded border border-line bg-white p-5 shadow-soft">
+      <section className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-soft sm:p-8">
         <div className="mb-6 flex items-center gap-3">
-          <span className="grid h-12 w-12 place-items-center rounded bg-brand text-white">
+          <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-brand text-white">
             <PackageCheck size={26} />
           </span>
           <div>
-            <h1 className="text-2xl font-bold">CPSI Package Manager</h1>
+            <h1 className="text-xl font-extrabold sm:text-2xl">CPSI Package Manager</h1>
             <p className="text-sm text-zinc-600">Receiving and PMB inventory</p>
           </div>
         </div>
@@ -76,7 +76,7 @@ function LoginForm() {
           <label className="block text-sm font-semibold">
             Email
             <input
-              className="mt-1 h-12 w-full rounded border border-line px-3"
+              className="mt-1 h-12 w-full rounded-lg border border-line px-3"
               type="email"
               autoComplete="email"
               value={email}
@@ -87,7 +87,7 @@ function LoginForm() {
           {mode !== "recovery" && <label className="block text-sm font-semibold">
             Password
             <input
-              className="mt-1 h-12 w-full rounded border border-line px-3"
+              className="mt-1 h-12 w-full rounded-lg border border-line px-3"
               type="password"
               autoComplete={mode === "signup" ? "new-password" : "current-password"}
               value={password}
@@ -97,7 +97,7 @@ function LoginForm() {
           </label>}
           {notice ? <p role="status" className="rounded border border-green-200 bg-green-50 p-3 text-sm">{notice}</p> : null}
           {error ? <p className="rounded border border-red-200 bg-red-50 p-3 text-sm text-danger">{error}</p> : null}
-          <button className="touch-target w-full rounded bg-brand px-4 font-bold text-white" disabled={loading || !envReady}>
+          <button className="touch-target w-full rounded-lg bg-brand px-4 font-bold text-white" disabled={loading || !envReady}>
             {loading ? "Working..." : mode === "login" ? "Log In" : mode === "recovery" ? "Send recovery email" : "Create Account"}
           </button>
         </form>
