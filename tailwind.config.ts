@@ -5,10 +5,10 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        ink: "#17202A",
-        line: "#D6DEE6",
-        surface: "#F6F8FA",
-        brand: "#0F766E",
+        ink: "#21242C",
+        line: "#DDD9DF",
+        surface: "#F5F4F6",
+        brand: "#714B67",
         success: "#12805C",
         danger: "#B42318",
         warning: "#B54708"

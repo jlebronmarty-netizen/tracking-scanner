@@ -1,11 +1,11 @@
 {
-  "name": "Tracking Scanner",
-  "short_name": "Scanner",
-  "description": "Mobile package receiving and tracking reconciliation.",
+  "name": "CPSI Package Manager",
+  "short_name": "CPSI",
+  "description": "PMB inventory, package dispatch and receiving reconciliation.",
   "start_url": "/dashboard",
   "display": "standalone",
-  "background_color": "#F6F8FA",
-  "theme_color": "#0F766E",
+  "background_color": "#F5F4F6",
+  "theme_color": "#714B67",
   "orientation": "portrait",
   "icons": [
     {

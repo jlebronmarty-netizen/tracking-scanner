@@ -3,6 +3,8 @@ export type Json = string | number | boolean | null | { [key: string]: Json | un
 export type Database = {
   public: {
     Tables: {
+      pmb_members: { Row: {user_id:string; role:"admin"|"operator"; active:boolean}; Insert: never; Update: never; Relationships: [] };
+      pmb_packages: { Row: { id:string; tracking_number:string; tracking_key:string; name:string; pmb:string; package_type:string; receipt_date:string; state:"pending"|"dispatched"|"returned"; pickup_person:string|null; id_number:string|null; pickup_datetime:string|null; return_datetime:string|null; legacy_odoo_id:number|null; received_by:string|null; receiving_session_id:string|null; created_at:string }; Insert: never; Update: never; Relationships: [] };
       profiles: {
         Row: { id: string; display_name: string | null; created_at: string; updated_at: string };
         Insert: { id: string; display_name?: string | null; created_at?: string; updated_at?: string };
@@ -188,6 +190,9 @@ export type Database = {
     };
     Views: Record<string, never>;
     Functions: {
+      pmb_import_packages: { Args: { input_rows: Json }; Returns: Json };
+      pmb_complete_dispatch: { Args: { package_ids:string[]; recipient:string; recipient_id:string; allow_mixed_pmb:boolean; disposition?: string }; Returns: number };
+      pmb_metrics: { Args: Record<string, never>; Returns: Json };
       process_physical_scan: {
         Args: {
           target_session_id: string;

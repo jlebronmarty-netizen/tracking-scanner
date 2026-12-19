@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import type { Database } from "@/types/database";
 
-const protectedPrefixes = ["/dashboard", "/receiving", "/history", "/tracking-search", "/settings"];
+const protectedPrefixes = ["/dashboard", "/inventory", "/receiving", "/history", "/tracking-search", "/settings"];
 
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
